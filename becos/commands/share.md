@@ -12,7 +12,10 @@ explicit sharing intent. The request is: `$ARGUMENTS`
    `summary`, `rationale` and `package_text` as each field's description on the
    `becos_share` tool specifies, from explicit conversation content only, plus any message in
    the request. No hidden reasoning. Write for the recipient, who sees the sender's name separately,
-   so never narrate the sender in the third person ("Ada asks you…"). Select at most 10 useful
+   so never narrate the sender in the third person ("Ada asks you…"). Unless the kind is
+   `context`, include a `## Ask` saying what the recipient is expected to do, usually one line
+   ("Review the design and approve it or request changes"), not every step of the plan; without
+   it the draft is incomplete. Select at most 10 useful
    workspace files (25 MiB total) only when the request or conversation calls for them; never send
    every modified file. In a project without a git repository, files this session already persisted
    may be attached by reference (`persisted_file_ids` / `persisted_paths`). Every attachment gets a
