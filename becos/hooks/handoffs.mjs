@@ -1,27 +1,29 @@
 // becos Handoffs pane: a Claude Code mod (hooks/hooks.json `modules`), drawn beside the
 // conversation in the Desktop app's Code tab, the terminal and the VS Code extension.
 //
-// It lists shared handoffs in four views (Inbox, Picked up, History, Sent); clicking a title
-// expands its details. "Load into this session" fetches the package (which records the
+// It opens on "Needs you": the handoffs waiting for this user, each with the reason and a link to its
+// page, where they can answer. Inbox, Picked up, History and Sent follow; clicking a title expands its
+// details. "Load into this session" fetches the package (which records the
 // content-free "seen" receipt) and hands it to Claude as a prompt. "Open in new session" opens
 // Claude's own claude://code/new (Desktop) or claude-cli://open (terminal) link with a short prompt
 // that loads the handoff; mods cannot create a session themselves.
 //
 // The data comes from the same shared Python core as `/becos:shared` (scripts/shared_handoff.py
-// `handles me`, `list`, `get`), run with the user's own sign-in; no token or stderr reaches the
+// `handles me`, `list pane`, `get`), run with the user's own sign-in; no token or stderr reaches the
 // pane. Accept, decline and close are not here: they stay with the becos_shared_* tools behind
 // Claude Code's approval prompt. Clients without mods keep `/becos:shared` and the inbound notice.
 
 const PANE = 'becos-handoffs'
-const BOXES = ['inbox', 'picked_up', 'history', 'sent']
-const LABELS = { inbox: 'Inbox', picked_up: 'Picked up', history: 'History', sent: 'Sent' }
+const BOXES = ['needs_you', 'inbox', 'picked_up', 'history', 'sent']
+const LABELS = { needs_you: 'Needs you', inbox: 'Inbox', picked_up: 'Picked up', history: 'History', sent: 'Sent' }
 const ID = /^[A-Za-z0-9_-]{1,128}$/
 const MESSAGE_LIMIT = 60000
 const PACKAGE_LIMIT = 48000
 
 // Pane state. Module-level variables: losing them on a reload only costs one refresh.
-let view = 'inbox'
+let view = BOXES[0]
 let me = null
+let site = null
 let rows = []
 let loaded = false
 let loading = false
@@ -30,12 +32,15 @@ let expanded = null
 let busy = false
 
 const text = (value, max = 2000) => (typeof value === 'string' && value.length ? value.slice(0, max) : null)
+const oneLine = (value, max) => text(value, 2000)?.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max) || null
 
 export function toRow(raw, who) {
   const id = text(raw?.handoff_id, 128)
   if (!id || !ID.test(id)) return null
   const by = raw.created_by && typeof raw.created_by === 'object' ? raw.created_by : {}
   const senderId = text(raw.created_by_user_id, 128) ?? text(by.user_id, 128)
+  const to = raw.recipient && typeof raw.recipient === 'object' ? raw.recipient : {}
+  const progress = raw.progress && typeof raw.progress === 'object' ? raw.progress : {}
   return {
     id,
     status: text(raw.status, 32) ?? 'sent',
@@ -52,11 +57,42 @@ export function toRow(raw, who) {
     pickedUpByMe: !!who?.userId && raw.picked_up_by_user_id === who.userId,
     closedAt: text(raw.closed_at, 64),
     closeNote: text(raw.close_note, 200),
+    recipient: text(raw.addressed_handle, 64) ? '@' + raw.addressed_handle
+      : oneLine(to.display_name, 128) ?? text(raw.addressed_email, 254) ?? 'the recipient',
+    state: text(progress.state, 32),
+    stateAt: text(progress.at, 64),
+    declineReason: oneLine(progress.decline_reason, 200),
   }
 }
 
-// The same views as the OpenCode Desktop panel, filtered locally from the latest team packages.
+// Why a handoff needs this user now, or null. The server says where it stands (`progress`), so this
+// agrees with the handover page. Work they accepted and are doing is not listed: it is in Picked up,
+// and counting it would keep the start-up notice on until the work is finished.
+export function needsYou(row, who) {
+  if (row.closedAt) return null
+  const forMe = row.pickedUpAt ? row.pickedUpByMe : !!who?.handle && row.addressed === who.handle
+  if (row.sentByMe === forMe) return null // a note to self, or between other people
+  if (row.sentByMe) {
+    if (row.state === 'needs_sender') return row.recipient + ' needs something from you'
+    if (row.state === 'replied') return row.recipient + ' replied'
+    if (row.state === 'declined') return row.recipient + ' declined it' + (row.declineReason ? ': “' + row.declineReason + '”' : '')
+    return null
+  }
+  if (row.state === 'sender_replied') return row.sender + ' replied'
+  if (row.state === 'asked_for_update') return row.sender + ' asked for an update'
+  // A server that sends no `progress` still says whether it was picked up.
+  if (row.state === 'waiting' || (!row.state && !row.pickedUpAt)) return 'New from ' + row.sender + ': accept or decline it'
+  return null
+}
+
+// The handoff's page on the site this plugin is signed in to; null for anything but a web address.
+export function pageLink(base, id) {
+  return /^https?:\/\/[^\s/]+$/.test(base ?? '') && ID.test(id) ? base + '/handover/' + id : null
+}
+
+// Inbox to Sent are the same views as the OpenCode Desktop panel, filtered locally from the latest team packages.
 export function inView(row, name, who) {
+  if (name === 'needs_you') return needsYou(row, who) !== null
   const mine = !!who?.handle && row.addressed === who.handle
   if (name === 'inbox') return mine && !row.pickedUpAt && !row.closedAt
   if (name === 'picked_up') return row.pickedUpByMe && !row.closedAt
@@ -187,7 +223,8 @@ async function refresh($) {
       return
     }
     if (!me) me = await identity($)
-    const listed = await core($, ['list'], 35000)
+    const listed = await core($, ['list', 'pane'], 35000)
+    site = text(listed?.site, 300)
     const all = Array.isArray(listed?.handoffs) ? listed.handoffs : []
     rows = all.map((raw) => toRow(raw, me)).filter(Boolean)
       .sort((a, b) => String(b.sentAt ?? '').localeCompare(String(a.sentAt ?? '')))
@@ -225,6 +262,25 @@ async function loadIntoSession($, row) {
   }
 }
 
+// The handoff's page in the browser, for a reply, a decline reason or a request for an update.
+async function openPage($, page) {
+  try {
+    if (await $.env.get('SSH_CONNECTION')) throw new Error('remote')
+    await systemOpen($, page)
+    notice = 'Opened its page in your browser. Press Refresh after you answer.'
+  } catch {
+    notice = 'Could not open a browser from here. The page is ' + page
+  }
+  $.ui.invalidate('ui.render')
+}
+
+async function systemOpen($, link) {
+  let result
+  try { result = await $.process.run(['open', link], { timeoutMs: 15000 }) }
+  catch { result = await $.process.run(['xdg-open', link], { timeoutMs: 15000 }) }
+  if (result.exitCode !== 0) throw new Error('open failed')
+}
+
 // Hands the link to the operating system on the machine this session runs on. Over SSH that is the
 // remote host, which cannot reach the Desktop app, so the fallback names the command to run instead.
 async function openNewSession($, row, surface) {
@@ -243,10 +299,7 @@ async function openNewSession($, row, surface) {
   $.ui.invalidate('ui.render')
   try {
     if (await $.env.get('SSH_CONNECTION')) throw new Error('remote')
-    let result
-    try { result = await $.process.run(['open', link], { timeoutMs: 15000 }) }
-    catch { result = await $.process.run(['xdg-open', link], { timeoutMs: 15000 }) }
-    if (result.exitCode !== 0) throw new Error('open failed')
+    await systemOpen($, link)
     notice = surface === 'terminal'
       ? 'Opened a new terminal session. Press Enter there to send the handoff.'
       : 'Opened a new session. Confirm the folder, then press Enter to send the handoff.'
@@ -259,19 +312,19 @@ async function openNewSession($, row, surface) {
   }
 }
 
-// Once per session: say when packages are waiting. Only where something can draw a toast.
+// Once per session, in one line: how many handoffs need this user, whatever the reasons. Only where something can draw a toast.
 async function arrivalToast($) {
   try {
     if (await turnedOff($)) return
     const surfaces = await $.session.surfaces()
     if (!Array.isArray(surfaces) || surfaces.length === 0) return
     const who = await identity($)
-    const listed = await core($, ['list'], 35000)
+    const listed = await core($, ['list', 'pane'], 35000)
     const waiting = (Array.isArray(listed?.handoffs) ? listed.handoffs : [])
-      .map((raw) => toRow(raw, who)).filter((row) => row && inView(row, 'inbox', who) && !row.seenByMe)
+      .map((raw) => toRow(raw, who)).filter((row) => row && needsYou(row, who))
     if (waiting.length) {
-      $.ui.toast(waiting.length + (waiting.length === 1 ? ' shared handoff is' : ' shared handoffs are') +
-        ' waiting for you. Run /becos-handoffs to see them.', { timeoutMs: 8000 })
+      $.ui.toast(waiting.length === 1 ? '1 handoff needs you. Run /becos-handoffs to see it.'
+        : waiting.length + ' handoffs need you. Run /becos-handoffs to see them.', { timeoutMs: 8000 })
     }
   } catch {
     // Sign-in or network problems are reported by /becos:shared, not by a startup toast.
@@ -286,29 +339,38 @@ export function register(on) {
   })
 
   on('command.run', { command: 'becos-handoffs' }, async ($) => {
-    await $.ui.open({ id: PANE, title: 'becos Handoffs' })
+    view = BOXES[0]
+    expanded = null
+    await $.ui.open({ id: PANE, title: 'becos Handoffs', focus: true })
     await refresh($)
     return {}
   })
 
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e.requestId !== PANE) return next(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Link } = $.ui.resolve(e)
     const now = Date.now()
     const shown = rows.filter((row) => inView(row, view, me))
+    const needs = view === 'needs_you'
+    if (needs) shown.sort((a, b) => String(b.stateAt ?? b.sentAt ?? '').localeCompare(String(a.stateAt ?? a.sentAt ?? '')))
     const count = (name) => rows.filter((row) => inView(row, name, me)).length
+
+    // The terminal has no pointer here, so say which keys work: these, or the ones that lead to them.
+    const terminal = e.surface === 'terminal'
+    const keys = terminal && Text({ key: 'keys', children: [e.props.isFocused
+      ? 'Tab to move · Enter to open · Esc to go back to typing' : 'Ctrl+X then Tab to use this list'] })
 
     const header = Box({
       key: 'header', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', columnGap: 'md',
       children: [
-        Text({ dimColor: true, wrap: 'truncate-end', children: [me?.handle ? 'Signed in as @' + me.handle : 'becos Handoffs'] }),
+        Text({ wrap: 'truncate-end', children: [me?.handle ? 'Signed in as @' + me.handle : 'becos Handoffs'] }),
         Button({ key: 'refresh', label: loading ? 'Refreshing…' : 'Refresh', variant: 'secondary', onPress: () => refresh($) }),
       ],
     })
     const tabs = Box({
       key: 'tabs', flexDirection: 'row', flexWrap: 'wrap', columnGap: 'sm', rowGap: 'xs',
       children: BOXES.map((name) => {
-        const n = name === 'inbox' ? count(name) : 0
+        const n = name === 'needs_you' || name === 'inbox' ? count(name) : 0
         return Button({
           key: 'tab-' + name,
           label: LABELS[name] + (n ? ' (' + n + ')' : ''),
@@ -319,32 +381,35 @@ export function register(on) {
     })
 
     const items = []
-    if (!loaded && loading) items.push(Text({ key: 'loading', dimColor: true, children: ['Loading…'] }))
+    if (!loaded && loading) items.push(Text({ key: 'loading', children: ['Loading…'] }))
     else if (loaded && !shown.length) {
-      items.push(Text({ key: 'empty', dimColor: true, children: [view === 'inbox' ? 'Nothing waiting for you.' : 'No handoffs here.'] }))
+      items.push(Text({ key: 'empty', children: [needs ? 'Nothing needs you right now.' : view === 'inbox' ? 'Nothing waiting for you.' : 'No handoffs here.'] }))
     } else if (shown.length) {
-      items.push(Text({ key: 'partial', dimColor: true, children: ['Showing recent handoffs only.'] }))
+      items.push(Text({ key: 'partial', children: ['Showing recent handoffs only.'] }))
     }
-    for (const row of shown) {
+    for (const [index, row] of shown.entries()) {
       const open = row.id === expanded
       const unread = !row.seenByMe && !row.sentByMe
-      const meta = [view === 'sent' ? 'to ' + (row.addressed ? '@' + row.addressed : 'anyone') : 'from ' + row.sender,
+      const link = needs ? pageLink(site, row.id) : null
+      const meta = needs ? [needsYou(row, me), age(row.stateAt ?? row.sentAt, now)].filter(Boolean).join(' · ') : [view === 'sent' ? 'to ' + (row.addressed ? '@' + row.addressed : 'anyone') : 'from ' + row.sender,
         row.kind, statusLabel(row), age(row.sentAt, now)].filter(Boolean).join(' · ')
       const parts = [
         Button({
           key: 'title-' + row.id,
-          label: (unread ? '● ' : '') + row.objective,
           plain: true,
+          ...(index === 0 ? { autoFocus: true } : {}),
+          children: [Text({ bold: true, children: [(unread ? '● ' : '') + row.objective] })],
           onPress: () => { expanded = open ? null : row.id; $.ui.invalidate('ui.render') },
         }),
-        Text({ key: 'meta-' + row.id, dimColor: true, children: [meta] }),
+        Text({ key: 'meta-' + row.id, wrap: 'wrap', children: [meta] }),
       ]
+      if (link) parts.push(Text({ key: 'page-' + row.id, children: [Link(terminal ? { href: link } : { href: link, label: 'Open its page' })] }))
       if (open) parts.push(detail($, Box, Text, Button, row))
       items.push(Box({ key: 'row-' + row.id, flexDirection: 'column', marginTop: 'sm', children: parts }))
     }
 
-    const children = [header, tabs, ...items]
-    if (notice) children.push(Text({ key: 'notice', dimColor: true, children: [notice] }))
+    const children = [header, ...(keys ? [keys] : []), tabs, ...items]
+    if (notice) children.push(Text({ key: 'notice', children: [notice] }))
     return Box({ flexDirection: 'column', rowGap: 'sm', padding: 'xs', children })
   })
 }
@@ -361,15 +426,17 @@ function detail($, Box, Text, Button, row) {
   for (const [label, value] of facts) {
     children.push(Text({ key: 'fact-' + label, wrap: 'wrap', children: [label + ': ' + value] }))
   }
+  const page = pageLink(site, row.id)
   children.push(Box({
     key: 'actions', flexDirection: 'row', flexWrap: 'wrap', columnGap: 'sm', rowGap: 'xs',
     children: [
+      ...(page ? [Button({ key: 'web-' + row.id, label: 'Open its page', variant: 'secondary', onPress: () => openPage($, page) })] : []),
       Button({ key: 'open-' + row.id, label: busy ? 'Opening…' : 'Open in new session', variant: 'primary',
         onPress: (event) => openNewSession($, row, event?.surface) }),
       Button({ key: 'load-' + row.id, label: 'Load into this session', variant: 'secondary', onPress: () => loadIntoSession($, row) }),
     ],
   }))
-  children.push(Text({ key: 'hint', dimColor: true, wrap: 'wrap', children: [
+  children.push(Text({ key: 'hint', wrap: 'wrap', children: [
     'Open in new session starts a session with a prompt that loads this handoff; Load into this session sends the package here. Either one fetches the package, so the sender sees it as seen. Accept, decline and close stay with /becos:shared and its approval prompt.',
   ] }))
   return Box({ key: 'detail-' + row.id, flexDirection: 'column', rowGap: 'xs', marginTop: 'xs', paddingLeft: 'md', children })
