@@ -20,16 +20,21 @@ explicit sharing intent. The request is: `$ARGUMENTS`
    every modified file. In a project without a git repository, files this session already persisted
    may be attached by reference (`persisted_file_ids` / `persisted_paths`). Every attachment gets a
    line under `## Files`; describe images and PDFs in words.
-3. Optionally attach team evidence: `source_event_ids` may hold up to 50 citation ids that
+3. Link the project. If the recipient will need a repository (to read a file, review a pull request
+   or inspect a commit), pass that Becos project as `project_key` (`owner/repo`, or `nocode:<name>`):
+   this session's project when it matches the work, otherwise ask the user which project; never
+   guess. A repository URL in the text is only a reference and gives the recipient no access.
+4. Optionally attach team evidence: `source_event_ids` may hold up to 50 citation ids that
    **actually appeared in this session** (a `<recalled-memory>` or `<entity-history>` block, or a
    resolve result) — never invented or altered — with `project_key` (this session's project).
-4. Call `becos_share`. It records a local draft and sends nothing.
-5. Show the returned recipient, kind, summary, rationale, files with sizes/hashes,
+5. Call `becos_share`. It records a local draft and sends nothing.
+6. Show the returned recipient, kind, project (`Project: <key>`, or `No project linked` with the
+   returned `project_link` note), summary, rationale, files with sizes/hashes,
    `evidence_request` and draft id. Show every `completeness_issues` entry and every `notices` entry
    (images and PDFs are not scanned for secrets: ask the user to check them). Ask the user whether
    to send, and stop. With completeness issues, offer two choices: fix them (recommended: draft
-   again with the missing sections), or send anyway.
-6. Only on a later, unambiguous yes, call `becos_share_send` with the draft id. Pass
+   again with the missing sections; for `no_project_link`, with `project_key`), or send anyway.
+7. Only on a later, unambiguous yes, call `becos_share_send` with the draft id. Pass
    `override_issues` (the issue codes) only if the user explicitly chose to send anyway. Claude Code then
    asks the user to approve the send itself; if they decline, nothing was sent. Report the sent
    handoff id, or the error verbatim. If a selected file changed since review, prepare a new draft.
