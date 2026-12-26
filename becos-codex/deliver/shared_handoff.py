@@ -588,6 +588,18 @@ def _persisted_selection(payload: dict, cwd: str) -> list[dict]:
     return chosen
 
 
+def _session_repository(cwd: str) -> str | None:
+    """This workspace's git ``owner/repo``, a project_key suggestion; None when unknown.
+
+    Lazily imported, like ``_nocode_project``, so a vendored copy without ``project.py`` still runs.
+    """
+    try:
+        import project as project_mod  # noqa: PLC0415
+        return project_mod.git_project(cwd)
+    except Exception:  # noqa: BLE001 - a suggestion never blocks a draft
+        return None
+
+
 def create_draft(payload: dict, *, cwd: str) -> dict:
     required = ("addressed_handle", "kind", "objective", "summary", "rationale", "package_text")
     missing = [key for key in required if not str(payload.get(key) or "").strip()]
@@ -650,6 +662,22 @@ def create_draft(payload: dict, *, cwd: str) -> dict:
             "new draft (recommended), or send anyway — only on their explicit choice, confirm with "
             "override_issues: " + json.dumps([item.get("code") for item in issues
                                               if isinstance(item, dict)]))
+    # The project link is what lets the recipient's Handover Chat read a repository; a URL in the
+    # text never does. Always report it (an older server omits it from the draft: fall back to
+    # what was sent), and when nothing is linked say so with this session's repository as a
+    # suggestion only: the model must confirm it with the user, never fill it in silently.
+    linked = result.get("project_key") if "project_key" in result else (
+        evidence_request.get("project_key"))
+    draft["project_key"] = linked or None
+    if not linked:
+        suggestion = _session_repository(cwd)
+        draft["project_link"] = (
+            "No project linked: the recipient's Handover Chat cannot read any repository for this "
+            "handoff. Show \"No project linked\" in the review. If the recipient needs a "
+            "repository, draft again with project_key"
+            + (f" (this session's repository is `{suggestion}`; confirm it is the right project)"
+               if suggestion else " (ask the user which project)")
+            + "; otherwise send without one only on the user's explicit choice.")
     if evidence_request:
         draft["evidence_request"] = {
             **evidence_request,

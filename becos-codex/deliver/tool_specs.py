@@ -53,6 +53,15 @@ SUMMARY_GUIDANCE = (
     "alone; details, numbers and file names belong in package_text."
 )
 RATIONALE_GUIDANCE = "draft: why this package, and why this approach."
+PROJECT_KEY_GUIDANCE = (
+    "draft: the Becos project the handoff is about (owner/repo, e.g. becos-ai/becos-ideas, or "
+    "nocode:<name>). Set it whenever the recipient will need a repository — to read a file, review a "
+    "pull request or inspect a commit: use this session's project when it matches the work, "
+    "otherwise ask the user; never guess. A repository URL in package_text or source_refs is only "
+    "a reference and gives the recipient no access; only this field links the project (and only "
+    "for viewers allowed to read it). Required with source_event_ids (the project they belong to). "
+    "A draft that points at a repository without it gets the no_project_link issue."
+)
 
 # Mutating tools: each needs the user's explicit request AND the host's approval.
 MUTATING = (
@@ -201,7 +210,10 @@ def tools(host: str = "claude", *, projects: bool = True, shared: bool = True,
                  "completeness_issues and notices, and ask whether to send; sending is "
                  "becos_share_send, only after the user's later explicit yes. Completeness issues "
                  "block sending until a new draft fixes them or the user explicitly chooses to send "
-                 "anyway. An incidental @mention is never a request to share."),
+                 "anyway. Link the project with project_key whenever the recipient needs a "
+                 "repository, and show the returned project in the review (\"Project: <key>\" or "
+                 "\"No project linked\"); send without one only on the user's explicit choice. An "
+                 "incidental @mention is never a request to share."),
              "inputSchema": _obj({
                  "addressed_handle": {"type": "string", "description": "draft: verified addressee handle."},
                  "kind": {"type": "string", "enum": list(HANDOFF_KINDS), "description": KIND_GUIDANCE},
@@ -220,7 +232,7 @@ def tools(host: str = "claude", *, projects: bool = True, shared: bool = True,
                  "persisted_paths": {"type": "array", "items": _S, "maxItems": 10, "description": (
                      "draft: the same already-persisted files named by their workspace-relative path "
                      "(newest sealed copy wins).")},
-                 "project_key": {"type": "string", "description": "draft: memory project the source_event_ids belong to; required with them."},
+                 "project_key": {"type": "string", "description": PROJECT_KEY_GUIDANCE},
                  "source_event_ids": {"type": "array", "items": _S, "maxItems": 50, "description": (
                      "draft: up to 50 exact captured-interaction ids that appeared in this conversation "
                      "(never invented); the server resolves them to stored evidence.")},

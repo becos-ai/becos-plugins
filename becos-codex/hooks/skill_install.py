@@ -451,7 +451,7 @@ def ensure_project_skill(plugin_root: Path) -> None:
         pass
 
 
-SHARE_TEMPLATE_VERSION = 4
+SHARE_TEMPLATE_VERSION = 5
 SHARE_MARKER = f"becos-share-skill v{SHARE_TEMPLATE_VERSION}"
 SHARED_TEMPLATE_VERSION = 4
 SHARED_MARKER = f"becos-shared-skill v{SHARED_TEMPLATE_VERSION}"
@@ -503,15 +503,20 @@ hand off.
    every modified file. In a project without a git repository, files already saved for the project
    may be attached by reference (`persisted_paths`). Every attachment gets a line under
    `## Files`; describe images and PDFs in words.
-3. `source_event_ids` (optional, up to 50) may hold only citation ids that actually appeared in this
+3. Link the project. If the recipient will need a repository (to read a file, review a pull request
+   or inspect a commit), pass that Becos project as `project_key` (`owner/repo`, or `nocode:<name>`):
+   this task's project when it matches the work, otherwise ask the user which project; never guess.
+   A repository URL in the text is only a reference and gives the recipient no access.
+4. `source_event_ids` (optional, up to 50) may hold only citation ids that actually appeared in this
    task; never invent or alter one, and pass `project_key` with them.
-4. Call `becos_share`. It records a local draft and sends nothing.
-5. Show the user the recipient, kind, summary, rationale, each file with its size and hash, the
+5. Call `becos_share`. It records a local draft and sends nothing.
+6. Show the user the recipient, kind, the project (`Project: <key>`, or `No project linked` with the
+   returned `project_link` note), summary, rationale, each file with its size and hash, the
    evidence request, the draft id, every `completeness_issues` entry and every `notices` entry
    (images and PDFs are not scanned for secrets: ask the user to check them). Ask whether to send
    it, and stop. With completeness issues, offer two choices: fix them (recommended: draft again
-   with the missing sections), or send anyway.
-6. Only after a later, unambiguous yes, call `becos_share_send` with that draft id, plus
+   with the missing sections; for `no_project_link`, with `project_key`), or send anyway.
+7. Only after a later, unambiguous yes, call `becos_share_send` with that draft id, plus
    `override_issues` (the issue codes) only if the user explicitly chose to send anyway. Report the
    sent handoff id. If it fails or the user declines the approval, nothing was sent: report it (a
    file that changed since review needs a new draft; missing evidence means retry, or a new draft
